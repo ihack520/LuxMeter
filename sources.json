@@ -1,0 +1,39 @@
+{
+  "name": "Lux Meter 测光表源",
+  "identifier": "com.luxmeter.source",
+  "sourceURL": "https://raw.githubusercontent.com/ihack520/LuxMeter/main/sources.json",
+  "news": [],
+  "apps": [
+    {
+      "name": "光度仪",
+      "bundleIdentifier": "com.luxmeter.app",
+      "developerName": "ihack520",
+      "subtitle": "实时环境光度（Lux）测量与实体仪多点校准",
+      "localizedDescription": "基于 iPhone 摄像头物理曝光参数实时计算环境光照度（Lux），支持前/后摄切换、数值锁定与实体光度仪多点对数校准。",
+      "iconURL": "https://raw.githubusercontent.com/ihack520/LuxMeter/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "2E64E5",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "2",
+          "date": "2026-12-06T12:39:58Z",
+          "localizedDescription": "v1.0.0 首个正式版本",
+          "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.0/LuxMeter-unsigned.ipa",
+          "size": 176884,
+          "sha256": "64de7efb34d54dd261af4dd0deaf8a986572f3ec998ea4f269786285082eef2f",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "需要使用摄像头采集实时曝光参数以计算环境光照度（Lux），不会拍摄或保存任何图像。"
+        }
+      },
+      "version": "1.0.0",
+      "versionDate": "2026-12-06T12:39:58Z",
+      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.0/LuxMeter-unsigned.ipa",
+      "size": 176884
+    }
+  ]
+}
