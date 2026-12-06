@@ -14,6 +14,16 @@
       "tintColor": "2E64E5",
       "versions": [
         {
+          "version": "1.0.2",
+          "buildVersion": "6",
+          "date": "2026-12-06T13:41:47Z",
+          "localizedDescription": "v1.0.2 增加 0.6s 抗频闪截尾均值滤波，刷新节奏调整为实体仪级 0.45s",
+          "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.2/LuxMeter-unsigned.ipa",
+          "size": 179672,
+          "sha256": "70e6db659cdb3fbef969a348786bc342228df3a5f3e31eedac4aab29cc7b2243",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.1",
           "buildVersion": "4",
           "date": "2026-12-06T13:31:07Z",
@@ -40,10 +50,10 @@
           "NSCameraUsageDescription": "需要使用摄像头采集实时曝光参数以计算环境光照度（Lux），不会拍摄或保存任何图像。"
         }
       },
-      "version": "1.0.1",
-      "versionDate": "2026-12-06T13:31:07Z",
-      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.1/LuxMeter-unsigned.ipa",
-      "size": 176876
+      "version": "1.0.2",
+      "versionDate": "2026-12-06T13:41:47Z",
+      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.2/LuxMeter-unsigned.ipa",
+      "size": 179672
     }
   ]
 }
