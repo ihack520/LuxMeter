@@ -166,4 +166,5 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore: update SideStore source for ${RELEASE_TAG} [skip ci]"
             git push origin "${DEFAULT_BRANCH}"
+            curl -fsSL "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@${DEFAULT_BRANCH}/sources.json" || true
           fi

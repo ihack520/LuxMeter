@@ -1,10 +1,12 @@
 import AVFoundation
 import Combine
 import CoreMedia
+import CoreVideo
 import Foundation
 
-/// 基于 AVFoundation 物理曝光参数的实时测光引擎
-/// 公式：R = (N^2 / (t * (ISO / 100))) * 2^(exposureTargetOffset)
+/// 裸镜全画面线性亮度积分测光引擎
+/// 公式：R = (N^2 / (t * (ISO / 100))) * (MeanLinearLuma / 0.18)
+/// 通过全画面像素线性亮度均值与硬件曝光参数联立，消除人脸自动曝光追踪与单点灯珠干扰
 final class LuxMeterEngine: NSObject, ObservableObject {
     @Published private(set) var lux: Double = 0
     @Published private(set) var rawIndex: Double = 0
@@ -34,7 +36,7 @@ final class LuxMeterEngine: NSObject, ObservableObject {
     private let windowCapacity: Int = 18 // 约 0.6 秒采样窗口，覆盖多个 50Hz/100Hz 交流频闪周期
     private var smoothedLogRaw: Double?
     private var lastPublishTime: CFAbsoluteTime = 0
-    private let publishInterval: CFAbsoluteTime = 0.45 // 模拟实体照度计 ~2.2Hz 稳重刷新频率
+    private let publishInterval: CFAbsoluteTime = 0.45
 
     // 仅在 sessionQueue 中访问
     private var isConfigured = false
@@ -184,6 +186,9 @@ final class LuxMeterEngine: NSObject, ObservableObject {
 
         let device = attachDeviceInput(for: position)
 
+        videoOutput.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        ]
         videoOutput.alwaysDiscardsLateVideoFrames = true
         videoOutput.setSampleBufferDelegate(self, queue: outputQueue)
         if session.canAddOutput(videoOutput) {
@@ -210,9 +215,16 @@ final class LuxMeterEngine: NSObject, ObservableObject {
     }
 
     private func attachDeviceInput(for position: CameraPosition) -> AVCaptureDevice? {
-        let avPosition: AVCaptureDevice.Position = (position == .front) ? .front : .back
-        // 显式锁定物理广角单摄，避免多摄系统自动切换镜头导致光圈与透光率跳变
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: avPosition) else {
+        // 后置优先使用 120° 超广角物理镜头最大化采光视场；前置使用原生广角物理镜头，禁止虚拟多摄自动切换
+        let device: AVCaptureDevice?
+        if position == .back {
+            device = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        } else {
+            device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        }
+
+        guard let device else {
             DispatchQueue.main.async {
                 self.errorMessage = "未找到可用的\(position.label)物理摄像头"
             }
@@ -248,15 +260,13 @@ final class LuxMeterEngine: NSObject, ObservableObject {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
 
-            if device.isExposurePointOfInterestSupported {
-                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
-            }
+            // 保持 1.0x 满画幅最大视场，不锁定单点测光，让自动曝光全局平衡避免画面大片死白/死黑
+            device.videoZoomFactor = 1.0
             if device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
             }
             device.setExposureTargetBias(0, completionHandler: nil)
 
-            // 仅在硬件格式支持视频 HDR 时显式关闭，保持测光单调物理对应关系
             if device.activeFormat.isVideoHDRSupported {
                 device.automaticallyAdjustsVideoHDREnabled = false
                 device.isVideoHDREnabled = false
@@ -269,6 +279,48 @@ final class LuxMeterEngine: NSObject, ObservableObject {
                 self.errorMessage = "摄像头配置失败：\(error.localizedDescription)"
             }
         }
+    }
+
+    /// 对 Full-Range YUV 亮度平面均匀网格采样并反伽马还原为物理线性光强均值
+    private func measureFrameLinearLuma(_ sampleBuffer: CMSampleBuffer) -> (meanLinear: Double, clippedRatio: Double)? {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return nil }
+        let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+        guard width > 0, height > 0 else { return nil }
+
+        let lumaBytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let stepX = max(width / 32, 1)
+        let stepY = max(height / 24, 1)
+
+        var linearSum: Double = 0
+        var clippedCount: Int = 0
+        var totalSamples: Int = 0
+
+        var y = stepY / 2
+        while y < height {
+            let rowOffset = y * bytesPerRow
+            var x = stepX / 2
+            while x < width {
+                let pixel = lumaBytes[rowOffset + x]
+                if pixel >= 252 {
+                    clippedCount += 1
+                }
+                let normalized = Double(pixel) / 255.0
+                linearSum += pow(normalized, 2.2)
+                totalSamples += 1
+                x += stepX
+            }
+            y += stepY
+        }
+
+        guard totalSamples > 0 else { return nil }
+        return (linearSum / Double(totalSamples), Double(clippedCount) / Double(totalSamples))
     }
 }
 
@@ -285,20 +337,20 @@ extension LuxMeterEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         let aperture = Double(device.lensAperture)
         let duration = CMTimeGetSeconds(device.exposureDuration)
         let iso = Double(device.iso)
-        let offset = Double(device.exposureTargetOffset)
+        guard aperture > 0, duration > 0, duration.isFinite, iso > 0 else { return }
 
-        guard aperture > 0, duration > 0, duration.isFinite, iso > 0, offset.isFinite else { return }
+        guard let lumaStats = measureFrameLinearLuma(sampleBuffer) else { return }
+        let clampedLinear = max(lumaStats.meanLinear, 0.002)
 
-        // 实时光学指数 R（当相机正在剧烈调曝光时，对 offset 适度限幅以防跨帧不同步造成假尖峰）
-        let clampedOffset = max(-2.0, min(2.0, offset))
-        let instantRaw = (aperture * aperture) / (duration * (iso / 100.0)) * pow(2.0, clampedOffset)
+        // 全画面线性亮度均值与硬件物理曝光参数联立，自动抵消苹果自动曝光/人脸追踪引起的档位波动
+        let instantRaw = (aperture * aperture) / (duration * (iso / 100.0)) * (clampedLinear / 0.18)
         guard instantRaw > 0, instantRaw.isFinite else { return }
 
-        // 硬件饱和检测：快门与 ISO 均已贴近物理下限且画面仍显著过曝
+        // 硬件饱和检测：快门与 ISO 均已贴近物理下限，且超过 85% 画面像素接近纯白
         let minDuration = CMTimeGetSeconds(device.activeFormat.minExposureDuration)
         let minISO = Double(device.activeFormat.minISO)
         let atFloor = (duration <= minDuration * 1.05) && (iso <= minISO * 1.05)
-        let saturated = atFloor && (offset > 1.0)
+        let saturated = atFloor && (lumaStats.clippedRatio > 0.85)
 
         // 第一级：0.6 秒滑动窗口四分位截尾均值（IQM），剔除最高 25% 与最低 25% 的频闪/换档尖峰帧
         let instantLog = log(instantRaw)
@@ -312,7 +364,7 @@ extension LuxMeterEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         let coreSlice = sortedWindow[trimCount..<(sortedWindow.count - trimCount)]
         let iqmLog = coreSlice.reduce(0, +) / Double(max(coreSlice.count, 1))
 
-        // 第二级：温和物理仪表阻尼，确保稳定环境下读数不乱跳，光照真实变化时 0.5~1s 平滑到位
+        // 第二级：温和物理仪表阻尼
         let filteredLog: Double
         if let prevLog = smoothedLogRaw {
             filteredLog = prevLog + 0.35 * (iqmLog - prevLog)
