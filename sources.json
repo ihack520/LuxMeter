@@ -14,6 +14,16 @@
       "tintColor": "2E64E5",
       "versions": [
         {
+          "version": "1.0.4",
+          "buildVersion": "10",
+          "date": "2026-12-06T13:58:53Z",
+          "localizedDescription": "v1.0.4 数值下方新增实时摄像头取景预览 + 裸镜全画面线性亮度积分",
+          "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.4/LuxMeter-unsigned.ipa",
+          "size": 187147,
+          "sha256": "9c9f7ec1920d7a7c9ee97c9230cc701f33411bef71f89494ad916477bb5fd0b5",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.3",
           "buildVersion": "8",
           "date": "2026-12-06T13:57:57Z",
@@ -60,10 +70,10 @@
           "NSCameraUsageDescription": "需要使用摄像头采集实时曝光参数以计算环境光照度（Lux），不会拍摄或保存任何图像。"
         }
       },
-      "version": "1.0.3",
-      "versionDate": "2026-12-06T13:57:57Z",
-      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.3/LuxMeter-unsigned.ipa",
-      "size": 180953
+      "version": "1.0.4",
+      "versionDate": "2026-12-06T13:58:53Z",
+      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.4/LuxMeter-unsigned.ipa",
+      "size": 187147
     }
   ]
 }
