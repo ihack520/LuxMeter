@@ -25,6 +25,8 @@ final class LuxMeterEngine: NSObject, ObservableObject {
 
     let calibrationStore: CalibrationStore
 
+    var captureSession: AVCaptureSession { session }
+
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.luxmeter.camera.session")
     private let outputQueue = DispatchQueue(label: "com.luxmeter.camera.output", qos: .userInteractive)

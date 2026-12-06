@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -74,31 +75,30 @@ struct ContentView: View {
             }
             .padding(.top, 8)
 
-            Spacer(minLength: 16)
+            Spacer(minLength: 8)
 
             // 核心光度读数区
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 Image(systemName: "sun.max")
-                    .font(.system(size: 32, weight: .medium))
+                    .font(.system(size: 28, weight: .medium))
                     .foregroundStyle(engine.isOverexposed ? .orange : accentGreen)
                     .padding(.bottom, 2)
 
                 Text(formattedLux(engine.lux))
-                    .font(.system(size: 74, weight: .bold, design: .rounded))
+                    .font(.system(size: 64, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.45)
 
                 Text("Lux · 勒克斯")
-                    .font(.system(size: 18, weight: .regular))
+                    .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(textSecondary)
-                    .padding(.top, 2)
 
                 Text(statusText)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(statusColor)
-                    .padding(.top, 4)
+                    .padding(.top, 2)
 
                 if let error = engine.errorMessage {
                     Text(error)
@@ -109,12 +109,22 @@ struct ContentView: View {
                 }
             }
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 12)
+
+            // 摄像头实时取景预览（直观确认测光视野与遮挡情况）
+            CameraPreviewView(session: engine.captureSession)
+                .frame(height: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                )
+                .padding(.bottom, 14)
 
             // 实时光度波形图
             LuxSparklineChart(values: engine.history, lineColor: accentGreen)
-                .frame(height: 112)
-                .padding(.bottom, 24)
+                .frame(height: 82)
+                .padding(.bottom, 16)
 
             // 最小值 / 平均值 / 最大值（轻点统计区可重置）
             HStack(spacing: 12) {
@@ -126,7 +136,7 @@ struct ContentView: View {
             .onTapGesture {
                 engine.resetStatistics()
             }
-            .padding(.bottom, 18)
+            .padding(.bottom, 14)
 
             // 切换前后摄像头条形按钮
             Button {
@@ -229,6 +239,43 @@ struct ContentView: View {
             return String(format: "%.1f", value)
         }
         return String(format: "%.0f", value)
+    }
+}
+
+/// 硬件零拷贝实时摄像头取景框
+private struct CameraPreviewView: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    final class PreviewUIView: UIView {
+        override class var layerClass: AnyClass {
+            AVCaptureVideoPreviewLayer.self
+        }
+
+        var previewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
+        }
+    }
+
+    func makeUIView(context: Context) -> PreviewUIView {
+        let view = PreviewUIView()
+        view.backgroundColor = .black
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = .resizeAspectFill
+        updateRotation(for: view.previewLayer)
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+        updateRotation(for: uiView.previewLayer)
+    }
+
+    private func updateRotation(for layer: AVCaptureVideoPreviewLayer) {
+        if let connection = layer.connection, connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
     }
 }
 
