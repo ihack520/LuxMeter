@@ -1,0 +1,169 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - "sources.json"
+      - "README.md"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（留空则自动生成 1.0.<运行号>）"
+        required: false
+        default: ""
+      publish_release:
+        description: "同步发布 GitHub Release 并更新 SideStore 订阅源"
+        type: boolean
+        default: true
+      release_notes:
+        description: "本次版本更新说明"
+        required: false
+        default: "自动云端构建发布"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build LuxMeter Unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version and publish mode
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
+          DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+          BUILD_NUMBER="${{ github.run_number }}"
+          PUBLISH="false"
+          NOTES="自动云端构建发布"
+
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#v}"
+            PUBLISH="true"
+            NOTES="Release ${TAG}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            if [[ -n "$INPUT_VERSION" ]]; then
+              VERSION="${INPUT_VERSION#v}"
+            else
+              VERSION="1.0.${BUILD_NUMBER}"
+            fi
+            TAG="v${VERSION}"
+            PUBLISH="${INPUT_PUBLISH:-true}"
+            NOTES="${INPUT_NOTES:-自动云端构建发布}"
+          else
+            VERSION="1.0.${BUILD_NUMBER}"
+            TAG="v${VERSION}"
+            PUBLISH="false"
+          fi
+
+          echo "default_branch=${DEFAULT_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF_NOTES"
+            echo "$NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild clean build \
+            -project LuxMeter.xcodeproj \
+            -scheme LuxMeter \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/LuxMeter.app"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "Build output not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf build/Payload build/LuxMeter-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qry LuxMeter-unsigned.ipa Payload)
+
+          SIZE=$(stat -f%z build/LuxMeter-unsigned.ipa)
+          SHA256=$(shasum -a 256 build/LuxMeter-unsigned.ipa | awk '{print $1}')
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Packaged LuxMeter-unsigned.ipa (${SIZE} bytes, sha256=${SHA256})"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuxMeter-v${{ steps.meta.outputs.version }}-build${{ steps.meta.outputs.build_number }}
+          path: build/LuxMeter-unsigned.ipa
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LuxMeter ${{ steps.meta.outputs.tag }}
+          body: ${{ steps.meta.outputs.notes }}
+          files: build/LuxMeter-unsigned.ipa
+          generate_release_notes: false
+
+      - name: Update SideStore sources.json
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ steps.meta.outputs.default_branch }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IPA_SIZE: ${{ steps.package.outputs.size }}
+          IPA_SHA256: ${{ steps.package.outputs.sha256 }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin "${DEFAULT_BRANCH}"
+          git checkout -B "${DEFAULT_BRANCH}" "origin/${DEFAULT_BRANCH}"
+
+          python3 .github/scripts/update_sources.py
+
+          git add sources.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update SideStore source for ${RELEASE_TAG} [skip ci]"
+            git push origin "${DEFAULT_BRANCH}"
+          fi

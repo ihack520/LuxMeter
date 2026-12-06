@@ -1,0 +1,327 @@
+import AVFoundation
+import Combine
+import CoreMedia
+import Foundation
+
+/// 基于 AVFoundation 物理曝光参数的实时测光引擎
+/// 公式：R = (N^2 / (t * (ISO / 100))) * 2^(exposureTargetOffset)
+final class LuxMeterEngine: NSObject, ObservableObject {
+    @Published private(set) var lux: Double = 0
+    @Published private(set) var rawIndex: Double = 0
+    @Published private(set) var history: [Double] = []
+    @Published private(set) var minLux: Double?
+    @Published private(set) var maxLux: Double?
+    @Published private(set) var avgLux: Double?
+
+    @Published private(set) var isOverexposed: Bool = false
+    @Published private(set) var isRunning: Bool = false
+    @Published private(set) var permissionDenied: Bool = false
+    @Published private(set) var errorMessage: String?
+
+    @Published var isHolding: Bool = false
+    @Published private(set) var cameraPosition: CameraPosition = .front
+
+    let calibrationStore: CalibrationStore
+
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.luxmeter.camera.session")
+    private let outputQueue = DispatchQueue(label: "com.luxmeter.camera.output", qos: .userInteractive)
+    private let videoOutput = AVCaptureVideoDataOutput()
+
+    // 仅在 outputQueue 中访问
+    private var activeDevice: AVCaptureDevice?
+    private var smoothedLogRaw: Double?
+    private var lastPublishTime: CFAbsoluteTime = 0
+    private let publishInterval: CFAbsoluteTime = 0.20
+
+    // 仅在 sessionQueue 中访问
+    private var isConfigured = false
+
+    // 仅在主线程中访问
+    private let maxHistoryCount = 36
+    private var sampleSum: Double = 0
+    private var sampleCount: Int = 0
+
+    init(calibrationStore: CalibrationStore = CalibrationStore()) {
+        self.calibrationStore = calibrationStore
+        super.init()
+    }
+
+    func start() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            DispatchQueue.main.async { self.permissionDenied = false }
+            startSession()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    self.permissionDenied = !granted
+                }
+                if granted {
+                    self.startSession()
+                }
+            }
+        case .denied, .restricted:
+            DispatchQueue.main.async {
+                self.permissionDenied = true
+                self.isRunning = false
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+            DispatchQueue.main.async {
+                self.isRunning = false
+            }
+        }
+    }
+
+    func toggleCamera() {
+        let next = cameraPosition.toggled
+        DispatchQueue.main.async {
+            self.cameraPosition = next
+            self.isHolding = false
+            self.isOverexposed = false
+            self.errorMessage = nil
+            self.clearStatisticsOnMain()
+        }
+        outputQueue.async { [weak self] in
+            self?.smoothedLogRaw = nil
+        }
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.configureInput(for: next)
+            if !self.session.isRunning {
+                self.session.startRunning()
+                DispatchQueue.main.async { self.isRunning = true }
+            }
+        }
+    }
+
+    func toggleHold() {
+        DispatchQueue.main.async {
+            self.isHolding.toggle()
+        }
+    }
+
+    func resetStatistics() {
+        DispatchQueue.main.async {
+            self.clearStatisticsOnMain()
+        }
+    }
+
+    /// 校准点变更后立即刷新当前读数并重置旧统计，避免校准前后的数值混算
+    func refreshCalibratedDisplay() {
+        DispatchQueue.main.async {
+            self.clearStatisticsOnMain()
+            guard self.rawIndex > 0 else { return }
+            let updated = self.calibrationStore.calibratedLux(from: self.rawIndex, for: self.cameraPosition)
+            self.lux = updated
+            self.recordSampleOnMain(updated)
+        }
+    }
+
+    // MARK: - Main-Thread Statistics
+
+    private func clearStatisticsOnMain() {
+        history.removeAll()
+        minLux = nil
+        maxLux = nil
+        avgLux = nil
+        sampleSum = 0
+        sampleCount = 0
+    }
+
+    private func recordSampleOnMain(_ value: Double) {
+        guard value.isFinite, value >= 0 else { return }
+        history.append(value)
+        if history.count > maxHistoryCount {
+            history.removeFirst(history.count - maxHistoryCount)
+        }
+        sampleSum += value
+        sampleCount += 1
+        minLux = min(minLux ?? value, value)
+        maxLux = max(maxLux ?? value, value)
+        avgLux = sampleSum / Double(sampleCount)
+    }
+
+    // MARK: - Private Camera Setup
+
+    private func startSession() {
+        let position = cameraPosition
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if !self.isConfigured {
+                self.configureSession(for: position)
+            }
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+            DispatchQueue.main.async {
+                self.isRunning = self.session.isRunning
+            }
+        }
+    }
+
+    private func configureSession(for position: CameraPosition) {
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.vga640x480) {
+            session.sessionPreset = .vga640x480
+        } else if session.canSetSessionPreset(.medium) {
+            session.sessionPreset = .medium
+        }
+
+        let device = attachDeviceInput(for: position)
+
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(self, queue: outputQueue)
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+        }
+
+        session.commitConfiguration()
+        if let device {
+            configureHardwareForMetering(device)
+        }
+        isConfigured = (device != nil)
+    }
+
+    private func configureInput(for position: CameraPosition) {
+        session.beginConfiguration()
+        for existingInput in session.inputs {
+            session.removeInput(existingInput)
+        }
+        let device = attachDeviceInput(for: position)
+        session.commitConfiguration()
+        if let device {
+            configureHardwareForMetering(device)
+        }
+    }
+
+    private func attachDeviceInput(for position: CameraPosition) -> AVCaptureDevice? {
+        let avPosition: AVCaptureDevice.Position = (position == .front) ? .front : .back
+        // 显式锁定物理广角单摄，避免多摄系统自动切换镜头导致光圈与透光率跳变
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: avPosition) else {
+            DispatchQueue.main.async {
+                self.errorMessage = "未找到可用的\(position.label)物理摄像头"
+            }
+            return nil
+        }
+
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
+                DispatchQueue.main.async {
+                    self.errorMessage = "无法挂载\(position.label)摄像头输入"
+                }
+                return nil
+            }
+            session.addInput(input)
+            outputQueue.async { [weak self] in
+                self?.activeDevice = device
+            }
+            DispatchQueue.main.async {
+                self.errorMessage = nil
+            }
+            return device
+        } catch {
+            DispatchQueue.main.async {
+                self.errorMessage = "摄像头初始化失败：\(error.localizedDescription)"
+            }
+            return nil
+        }
+    }
+
+    private func configureHardwareForMetering(_ device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.setExposureTargetBias(0, completionHandler: nil)
+
+            // 仅在硬件格式支持视频 HDR 时显式关闭，保持测光单调物理对应关系
+            if device.activeFormat.isVideoHDRSupported {
+                device.automaticallyAdjustsVideoHDREnabled = false
+                device.isVideoHDREnabled = false
+            }
+            if device.isLowLightBoostSupported {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = false
+            }
+        } catch {
+            DispatchQueue.main.async {
+                self.errorMessage = "摄像头配置失败：\(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+// MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
+
+extension LuxMeterEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard let device = activeDevice else { return }
+
+        let aperture = Double(device.lensAperture)
+        let duration = CMTimeGetSeconds(device.exposureDuration)
+        let iso = Double(device.iso)
+        let offset = Double(device.exposureTargetOffset)
+
+        guard aperture > 0, duration > 0, duration.isFinite, iso > 0, offset.isFinite else { return }
+
+        // 实时光学指数 R（含 exposureTargetOffset 瞬时补偿，消除自动曝光收敛滞后）
+        let instantRaw = (aperture * aperture) / (duration * (iso / 100.0)) * pow(2.0, offset)
+        guard instantRaw > 0, instantRaw.isFinite else { return }
+
+        // 硬件饱和检测：快门与 ISO 均已贴近物理下限且画面仍显著过曝
+        let minDuration = CMTimeGetSeconds(device.activeFormat.minExposureDuration)
+        let minISO = Double(device.activeFormat.minISO)
+        let atFloor = (duration <= minDuration * 1.05) && (iso <= minISO * 1.05)
+        let saturated = atFloor && (offset > 1.0)
+
+        // 对数域自适应 EMA 滤波：光照突变时快速跟进，稳定时抑制微小跳动
+        let instantLog = log(instantRaw)
+        let filteredLog: Double
+        if let prevLog = smoothedLogRaw {
+            let delta = abs(instantLog - prevLog)
+            let alpha = delta > 0.30 ? 0.55 : 0.16
+            filteredLog = prevLog + alpha * (instantLog - prevLog)
+        } else {
+            filteredLog = instantLog
+        }
+        smoothedLogRaw = filteredLog
+        let smoothedRaw = exp(filteredLog)
+
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastPublishTime >= publishInterval else { return }
+        lastPublishTime = now
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.rawIndex = smoothedRaw
+            self.isOverexposed = saturated
+            if !self.isHolding {
+                let calibrated = self.calibrationStore.calibratedLux(from: smoothedRaw, for: self.cameraPosition)
+                self.lux = calibrated
+                self.recordSampleOnMain(calibrated)
+            }
+        }
+    }
+}
