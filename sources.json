@@ -5,7 +5,7 @@
   "news": [],
   "apps": [
     {
-      "name": "光度仪",
+      "name": "LuxMeter",
       "bundleIdentifier": "com.luxmeter.app",
       "developerName": "ihack520",
       "subtitle": "实时环境光度（Lux）测量与实体仪多点校准",
@@ -13,6 +13,16 @@
       "iconURL": "https://raw.githubusercontent.com/ihack520/LuxMeter/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "2E64E5",
       "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "4",
+          "date": "2026-12-06T13:31:07Z",
+          "localizedDescription": "v1.0.1 修复苹果 App ID 注册不允许中文名称的问题",
+          "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.1/LuxMeter-unsigned.ipa",
+          "size": 176876,
+          "sha256": "bf8aa5d873887d08bd3d963f6fb58771ee6cefbcff92a50260ad6457a632e333",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.0.0",
           "buildVersion": "2",
@@ -30,10 +40,10 @@
           "NSCameraUsageDescription": "需要使用摄像头采集实时曝光参数以计算环境光照度（Lux），不会拍摄或保存任何图像。"
         }
       },
-      "version": "1.0.0",
-      "versionDate": "2026-12-06T12:39:58Z",
-      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.0/LuxMeter-unsigned.ipa",
-      "size": 176884
+      "version": "1.0.1",
+      "versionDate": "2026-12-06T13:31:07Z",
+      "downloadURL": "https://github.com/ihack520/LuxMeter/releases/download/v1.0.1/LuxMeter-unsigned.ipa",
+      "size": 176876
     }
   ]
 }
