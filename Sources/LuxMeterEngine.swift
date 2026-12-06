@@ -30,9 +30,11 @@ final class LuxMeterEngine: NSObject, ObservableObject {
 
     // 仅在 outputQueue 中访问
     private var activeDevice: AVCaptureDevice?
+    private var logSampleWindow: [Double] = []
+    private let windowCapacity: Int = 18 // 约 0.6 秒采样窗口，覆盖多个 50Hz/100Hz 交流频闪周期
     private var smoothedLogRaw: Double?
     private var lastPublishTime: CFAbsoluteTime = 0
-    private let publishInterval: CFAbsoluteTime = 0.20
+    private let publishInterval: CFAbsoluteTime = 0.45 // 模拟实体照度计 ~2.2Hz 稳重刷新频率
 
     // 仅在 sessionQueue 中访问
     private var isConfigured = false
@@ -94,6 +96,7 @@ final class LuxMeterEngine: NSObject, ObservableObject {
             self.clearStatisticsOnMain()
         }
         outputQueue.async { [weak self] in
+            self?.logSampleWindow.removeAll()
             self?.smoothedLogRaw = nil
         }
         sessionQueue.async { [weak self] in
@@ -286,8 +289,9 @@ extension LuxMeterEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         guard aperture > 0, duration > 0, duration.isFinite, iso > 0, offset.isFinite else { return }
 
-        // 实时光学指数 R（含 exposureTargetOffset 瞬时补偿，消除自动曝光收敛滞后）
-        let instantRaw = (aperture * aperture) / (duration * (iso / 100.0)) * pow(2.0, offset)
+        // 实时光学指数 R（当相机正在剧烈调曝光时，对 offset 适度限幅以防跨帧不同步造成假尖峰）
+        let clampedOffset = max(-2.0, min(2.0, offset))
+        let instantRaw = (aperture * aperture) / (duration * (iso / 100.0)) * pow(2.0, clampedOffset)
         guard instantRaw > 0, instantRaw.isFinite else { return }
 
         // 硬件饱和检测：快门与 ISO 均已贴近物理下限且画面仍显著过曝
@@ -296,15 +300,24 @@ extension LuxMeterEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         let atFloor = (duration <= minDuration * 1.05) && (iso <= minISO * 1.05)
         let saturated = atFloor && (offset > 1.0)
 
-        // 对数域自适应 EMA 滤波：光照突变时快速跟进，稳定时抑制微小跳动
+        // 第一级：0.6 秒滑动窗口四分位截尾均值（IQM），剔除最高 25% 与最低 25% 的频闪/换档尖峰帧
         let instantLog = log(instantRaw)
+        logSampleWindow.append(instantLog)
+        if logSampleWindow.count > windowCapacity {
+            logSampleWindow.removeFirst(logSampleWindow.count - windowCapacity)
+        }
+
+        let sortedWindow = logSampleWindow.sorted()
+        let trimCount = sortedWindow.count / 4
+        let coreSlice = sortedWindow[trimCount..<(sortedWindow.count - trimCount)]
+        let iqmLog = coreSlice.reduce(0, +) / Double(max(coreSlice.count, 1))
+
+        // 第二级：温和物理仪表阻尼，确保稳定环境下读数不乱跳，光照真实变化时 0.5~1s 平滑到位
         let filteredLog: Double
         if let prevLog = smoothedLogRaw {
-            let delta = abs(instantLog - prevLog)
-            let alpha = delta > 0.30 ? 0.55 : 0.16
-            filteredLog = prevLog + alpha * (instantLog - prevLog)
+            filteredLog = prevLog + 0.35 * (iqmLog - prevLog)
         } else {
-            filteredLog = instantLog
+            filteredLog = iqmLog
         }
         smoothedLogRaw = filteredLog
         let smoothedRaw = exp(filteredLog)
