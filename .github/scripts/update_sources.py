@@ -40,7 +40,7 @@ def main() -> None:
     app = next((item for item in apps if item.get("bundleIdentifier") == "com.luxmeter.app"), None)
     if app is None:
         app = {
-            "name": "光度仪",
+            "name": "LuxMeter",
             "bundleIdentifier": "com.luxmeter.app",
             "developerName": owner,
             "subtitle": "实时环境光度（Lux）测量与实体仪多点校准",
@@ -57,6 +57,7 @@ def main() -> None:
         }
         apps.append(app)
     else:
+        app["name"] = "LuxMeter"
         app["developerName"] = owner
         app["iconURL"] = icon_url
 

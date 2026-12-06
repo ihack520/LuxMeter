@@ -29,7 +29,7 @@ targets:
         PRODUCT_NAME: LuxMeter
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 光度仪
+        INFOPLIST_KEY_CFBundleDisplayName: LuxMeter
         INFOPLIST_KEY_NSCameraUsageDescription: "需要使用摄像头采集实时曝光参数以计算环境光照度（Lux），不会拍摄或保存任何图像。"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
